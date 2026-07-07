@@ -1,0 +1,22 @@
+[package]
+name = "serialize_ordinal_derive"
+version = "0.1.0"
+authors = ["Nout Koelewijn"]
+description = "A procedural macro for serializing enum variants by their ordinal."
+license = "MIT"
+repository = "https://github.com/noutk/serialize_ordinal_derive"
+keywords = ["serde", "serialization", "enum", "macro", "ordinal"]
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+quote = "1"
+proc-macro2 = "1"
+syn = "2"
+
+[dev-dependencies]
+serialize_ordinal_derive = { path = "." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
