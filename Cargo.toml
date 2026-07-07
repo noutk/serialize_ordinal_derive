@@ -1,10 +1,10 @@
 [package]
-name = "serialize_ordinal_derive"
+name = "serialize-ordinal-derive"
 version = "0.1.0"
 authors = ["Nout Koelewijn"]
 description = "A procedural macro for serializing enum variants by their ordinal."
 license = "MIT"
-repository = "https://github.com/noutk/serialize_ordinal_derive"
+repository = "https://github.com/noutk/serialize-ordinal-derive"
 keywords = ["serde", "serialization", "enum", "macro", "ordinal"]
 edition = "2024"
 
@@ -17,6 +17,6 @@ proc-macro2 = "1"
 syn = "2"
 
 [dev-dependencies]
-serialize_ordinal_derive = { path = "." }
+serialize-ordinal-derive = { path = "." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

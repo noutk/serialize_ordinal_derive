@@ -1,4 +1,4 @@
-# serialize_ordinal_derive
+# serialize-ordinal-derive
 
 A procedural macro for serializing Rust enums by their ordinal (position), producing compact tuple-based output.
 
@@ -54,8 +54,8 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-serialize_ordinal_derive = "0.1"
-serde = { version = "1.0", features = ["derive"] }
+serialize-ordinal-derive = "0.1"
+serde = { version = "1", features = ["derive"] }
 ```
 
 ## License
