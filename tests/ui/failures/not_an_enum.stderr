@@ -1,0 +1,7 @@
+error: serde-ordinal can only be derived for enums with at most 256 variants
+ --> tests/ui/failures/not_an_enum.rs:4:1
+  |
+4 | / struct Struct {
+5 | |     vec: Vec<u64>,
+6 | | }
+  | |_^
