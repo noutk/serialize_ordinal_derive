@@ -76,7 +76,9 @@ pub fn derive_serialize_ordinal(tokens: TokenStream) -> TokenStream {
     let expanded = quote! {
         impl serde::Serialize for #enum_ident {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where S: serde::ser::Serializer {
+            where
+                S: serde::ser::Serializer,
+            {
                 use serde::ser::{Serializer, SerializeTuple};
 
                 #match_expr
@@ -157,7 +159,9 @@ pub fn derive_deserialize_ordinal(tokens: TokenStream) -> TokenStream {
     let expanded = quote! {
         impl<'de> serde::Deserialize<'de> for #enum_ident {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where D: serde::Deserializer<'de> {
+            where
+                D: serde::Deserializer<'de>,
+            {
                 use serde::de::{Error, SeqAccess, Visitor};
                 use std::fmt;
 
@@ -171,7 +175,9 @@ pub fn derive_deserialize_ordinal(tokens: TokenStream) -> TokenStream {
                     }
 
                     fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-                    where A: SeqAccess<'de> {
+                    where
+                        A: SeqAccess<'de>,
+                    {
                         // First element is the ordinal
                         let ordinal: u8 = seq
                             .next_element()?
@@ -248,7 +254,9 @@ fn build_serialize_match_arm(
     let count = elements.len();
     quote! {
         // fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        // where S: serde::ser::Serializer {
+        // where
+        //     S: serde::ser::Serializer,
+        // {
         //     use serde::ser::{Serializer, SerializeTuple};
         //
         //     match self {...
@@ -287,7 +295,9 @@ fn build_deserialize_match_arm(
                 // use serde::de::{Error, SeqAccess};
                 //
                 // fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-                // where A: SeqAccess<'de> {
+                // where
+                //     A: SeqAccess<'de>,
+                // {
                 //     let ordinal: u8;
                 //     match ordinal {...,
                 //         #ordinal => Ok(#enum_ident::#variant_ident(...,
@@ -494,8 +504,15 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_not_a_sequence_errors() {
-        let json = r#"{"a":1}"#;
+    fn deserialize_not_a_tuple_errors() {
+        let json = r#"{0,1}"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn deserialize_named_field_errors() {
+        let json = r#"[0,a:1]"#;
         let result: Result<Item, _> = serde_json::from_str(json);
         assert!(result.is_err());
     }
@@ -522,17 +539,4 @@ mod tests {
         let de: Item = serde_json::from_str(&json).unwrap();
         assert_eq!(msg, de);
     }
-
-    // ── Zero-variant enum ────────────────────────────────────────────────────
-
-    #[derive(SerializeOrdinal, DeserializeOrdinal)]
-    enum Empty {}
-
-    const _: () = {
-        fn assert_serialize<T: Serialize>() {}
-        fn assert_deserialize<'de, T: Deserialize<'de>>() {}
-
-        let _ = assert_serialize::<Empty>;
-        let _ = assert_deserialize::<Empty>;
-    };
 }

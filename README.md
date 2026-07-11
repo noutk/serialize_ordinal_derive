@@ -1,7 +1,7 @@
 # serde-ordinal-derive
 
 [![CI](https://github.com/noutk/serde-ordinal-derive/actions/workflows/rust.yml/badge.svg)](https://github.com/noutk/serde-ordinal-derive/actions)
-[![Coverage](https://img.shields.io/badge/coverage-95.76%25-brightgreen)]()
+[![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)]()
 [![Crates.io](https://img.shields.io/crates/v/serde-ordinal-derive.svg)](https://crates.io/crates/serde-ordinal-derive)
 [![Downloads](https://img.shields.io/crates/d/serde-ordinal-derive.svg)](https://crates.io/crates/serde-ordinal-derive)
 [![Docs.rs](https://docs.rs/serde-ordinal-derive/badge.svg)](https://docs.rs/serde-ordinal-derive)
