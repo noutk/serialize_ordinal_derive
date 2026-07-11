@@ -1,52 +1,66 @@
-# serialize-ordinal-derive
+# serde-ordinal-derive
 
-A procedural macro for serializing Rust enums by their ordinal (position), producing compact tuple-based output.
+Procedural macros for serializing and deserializing Rust enums by their ordinal (declaration order), producing compact tuple-based output.
 
 ## Overview
 
-`SerializeOrdinal` derives `serde::ser::Serialize` for enums, encoding each variant as a tuple where:
+These macros derive `serde::Serialize` and `serde::Deserialize` for enums, encoding each variant as a tuple where:
 - The first element is the variant's **ordinal** (0-indexed position)
-- Remaining elements are the variant's **fields**
+- The remaining elements are the variant's **fields**
 
-This is useful for compact binary protocols, network messages, or any case where you want variant position instead of name-based serialization.
+This is useful for compact binary protocols, network messages, or any case where you want variant's ordinal instead of name-based serialization.
 
 ## Example
 
 ```rust
-use serde::Serialize;
-use serialize_ordinal_derive::SerializeOrdinal;
+use serde_ordinal_derive::{DeserializeOrdinal, SerializeOrdinal};
 
-#[derive(SerializeOrdinal)]
+#[derive(Debug, PartialEq, SerializeOrdinal, DeserializeOrdinal)]
 enum Message {
-    Init { user_id: u64 },
+    Init { id: u64 },
     Ping(u64, String),
     Pong,
 }
 
-let msg = Message::Init { user_id: 42 };
-let json = serde_json::to_string(&msg)?;
-assert_eq!(json, "[0,42]");  // ordinal 0 + user_id 42
+fn main() {
+    // Serialization
+    let msg = Message::Init { id: 42 };
+    let json = serde_json::to_string(&msg).unwrap();
+    assert_eq!(json, "[0,42]");  // ordinal 0 + id 42
 
-let msg = Message::Ping(99, "hello".into());
-let json = serde_json::to_string(&msg)?;
-assert_eq!(json, "[1,99,\"hello\"]");  // ordinal 1 + fields
+    let msg = Message::Ping(99, "hello".into());
+    let json = serde_json::to_string(&msg).unwrap();
+    assert_eq!(json, "[1,99,\"hello\"]");  // ordinal 1 + fields
 
-let msg = Message::Pong;
-let json = serde_json::to_string(&msg)?;
-assert_eq!(json, "[2]");  // ordinal 2 only
+    let msg = Message::Pong;
+    let json = serde_json::to_string(&msg).unwrap();
+    assert_eq!(json, "[2]");  // ordinal 2 only
+
+    // Deserialization
+    let msg: Message = serde_json::from_str("[0,42]").unwrap();
+    assert_eq!(msg, Message::Init { id: 42 });
+}
 ```
 
 ## Features
 
-- Works with named structs, tuple variants, and unit variants
-- Preserves field order
-- Compact serialization (no variant names)
-- Works with any `serde` serializer (JSON, bincode, etc.)
+- **SerializeOrdinal**: Derives `Serialize` for compact enum encoding
+- **DeserializeOrdinal**: Derives `Deserialize` to reconstruct enums from tuples
+- Supports named struct variants, tuple variants, and unit variants
+- Preserves field order during (de)serialization
+- Works with any `serde` serializer/deserializer (JSON, bincode, etc.)
+
+## Supported Variant Types
+
+- Struct variants with named fields: `Variant { field: Type }`
+- Tuple variants with unnamed fields: `Variant(Type, Type)`
+- Unit variants: `Variant`
 
 ## Limitations
 
 - Only works on enums (not structs or unions)
 - Supports at most **256 variants** (ordinal is `u8`)
+- Compile-time error if the enum has more than 256 variants
 
 ## Installation
 
@@ -54,8 +68,12 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-serialize-ordinal-derive = "0.1"
 serde = { version = "1", features = ["derive"] }
+serde-ordinal-derive = "0.1"
+
+# Some serde data format:
+serde_json = "1"
+rmp-serde  = "1"
 ```
 
 ## License

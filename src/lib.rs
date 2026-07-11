@@ -1,108 +1,84 @@
-//! A procedural macro for serializing enums by their ordinal (position).
+//! Two procedural macros for serializing and deserializing enums by their ordinal (position).
 //!
-//! This macro derives `serde::ser::Serialize` for enums, encoding each variant
-//! as a tuple with the variant's ordinal as the first element.
+//! These macros derive [`serde::ser::Serialize`] and [`serde::de::Deserialize`] for enums,
+//! encoding each variant as a tuple with the variant's ordinal as the first element.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Fields, parse_macro_input};
+use syn::{Data, DataEnum, DeriveInput, Fields, Ident, parse_macro_input};
 
-/// Derives `serde::ser::Serialize` for enums, serializing each variant as a tuple
+/// Derives [`serde::ser::Serialize`] for enums, serializing each variant as a tuple
 /// where the first element is the variant's ordinal (0-indexed position) and
 /// remaining elements are the variant's fields.
 ///
 /// # Example
 ///
-/// ```ignore
-/// #[derive(SerializeOrdinal)]
+/// ```
+/// #[derive(serde_ordinal_derive::SerializeOrdinal)]
 /// enum Message {
-///     Init { user_id: u64 },
+///     Init { id: u64 },
 ///     Ping(u64),
 ///     Pong,
 /// }
 ///
-/// let msg = Message::Init { user_id: 42 };
-/// // Serializes to: [0, 42]
+/// let msg = Message::Init { id: 42 };
+/// let json = serde_json::to_string(&msg).unwrap();
+/// assert_eq!(json, r#"[0,42]"#);
 /// ```
+///
+/// # Supported Variant Types
+///
+/// - Struct variants with named fields: `Variant { field: Type }`
+/// - Tuple variants with unnamed fields: `Variant(Type, Type)`
+/// - Unit variants: `Variant`
 ///
 /// # Limitations
 ///
 /// - Only works on enums (not structs or unions)
-/// - Supports at most 256 variants (ordinal is `u8`)
-///
-/// # Panics
-///
-/// Panics at compile time if the enum has more than 256 variants.
+/// - Supports at most 256 variants (ordinal is [`u8`])
+/// - Compile-time error if the enum has more than 256 variants
 #[proc_macro_derive(SerializeOrdinal)]
-pub fn derive_serialize_ordinal(input: TokenStream) -> TokenStream {
-    // Parse input
-    let input = parse_macro_input!(input as DeriveInput);
+pub fn derive_serialize_ordinal(tokens: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(tokens as DeriveInput);
 
-    // Check if the input is an enum,
-    // else throw a compile error.
-    let data_enum = match &input.data {
-        Data::Enum(data_enum) => data_enum,
-        _ => {
-            return syn::Error::new_spanned(
-                &input.ident,
-                "SerializeOrdinal can only be derived for enums",
-            )
-            .to_compile_error()
-            .into();
-        }
+    // Get enum if valid
+    let data_enum = match get_data_enum(&input) {
+        Ok(data_enum) => data_enum,
+        Err(err) => return err,
     };
-
-    // Check if the amount of fields is
-    // less than or equal to 256.
-    if data_enum.variants.len() > u8::MAX as usize + 1 {
-        return syn::Error::new_spanned(
-            &input.ident,
-            "SerializeOrdinal supports at most 256 variants (u8 discriminant)",
-        )
-        .to_compile_error()
-        .into();
-    }
 
     let enum_ident = &input.ident;
 
-    // For each enum variant,
-    // build a serialization arm.
-    let arms: Vec<TokenStream2> = data_enum
+    // For each enum variant, build a match arm
+    let match_arms: Vec<TokenStream2> = data_enum
         .variants
         .iter()
         .enumerate()
         .map(|(index, variant)| {
-            let (pattern, fields) = field_bindings(&variant.fields);
-
             let ordinal = index as u8; // Safe cast due to earlier check
-            // Create an iterator of the ordinal + the variant's fields
-            let elements: Vec<TokenStream2> = std::iter::once(quote! { #ordinal })
-                .chain(fields.iter().map(|f| quote! { #f }))
-                .collect();
-
-            build_serialize_arm(enum_ident, &variant.ident, pattern, elements)
+            build_serialize_match_arm(ordinal, enum_ident, &variant.ident, &variant.fields)
         })
         .collect();
 
-    // Generate match expression
-    let match_expr = if arms.is_empty() {
-        quote! { match *self {} }
+    // Generate full match expression
+    let match_expr = if match_arms.is_empty() {
+        quote! { unreachable!() }
     } else {
         quote! {
             match self {
-                #(#arms)*
+                #(#match_arms)*
             }
         }
     };
 
     // Implement `Serialize` for the given enum
     let expanded = quote! {
-        impl serde::ser::Serialize for #enum_ident {
+        impl serde::Serialize for #enum_ident {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: serde::ser::Serializer,
-            {
+            where S: serde::ser::Serializer {
+                use serde::ser::{Serializer, SerializeTuple};
+
                 #match_expr
             }
         }
@@ -111,113 +87,294 @@ pub fn derive_serialize_ordinal(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Extracts field identifiers and generates the appropriate destructuring pattern
-/// for a variant, regardless of whether it's a named struct, tuple, or unit variant.
+/// Derives [`serde::de::Deserialize`] for enums, deserializing from tuples
+/// where the first element is the variant's ordinal and remaining elements
+/// are the variant's fields.
 ///
-/// Returns a tuple of (pattern, field_idents) where pattern is the destructuring syntax
-/// and field_idents are the bound variable names for each field.
-fn field_bindings(fields: &Fields) -> (TokenStream2, Vec<syn::Ident>) {
-    match fields {
-        // Struct
-        Fields::Named(fields_named) => {
-            // Get field identifiers
-            let idents: Vec<syn::Ident> = fields_named
-                .named
-                .iter()
-                .map(|f| f.ident.clone().expect("named field must have ident"))
-                .collect();
-            // Define struct pattern
-            let pattern = quote! { { #(#idents),* } };
-            (pattern, idents)
+/// # Example
+///
+/// ```
+/// #[derive(Debug, PartialEq, serde_ordinal_derive::DeserializeOrdinal)]
+/// enum Message {
+///     Init { id: u64 },
+///     Ping(u64),
+///     Pong,
+/// }
+///
+/// let json = r#"[0,42]"#;
+/// let msg: Message = serde_json::from_str(json).unwrap();
+/// assert_eq!(msg, Message::Init { id: 42 });
+/// ```
+///
+/// # Supported Variant Types
+///
+/// - Struct variants with named fields: `Variant { field: Type }`
+/// - Tuple variants with unnamed fields: `Variant(Type, Type)`
+/// - Unit variants: `Variant`
+///
+/// # Limitations
+///
+/// - Only works on enums (not structs or unions)
+/// - Supports at most 256 variants (ordinal is [`u8`])
+/// - Compile-time error if the enum has more than 256 variants
+///
+/// # Errors
+///
+/// Returns a deserialization error if:
+/// - The input is not a sequence
+/// - The ordinal is not a valid `u8`
+/// - The ordinal does not correspond to any variant
+#[proc_macro_derive(DeserializeOrdinal)]
+pub fn derive_deserialize_ordinal(tokens: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(tokens as DeriveInput);
+
+    // Get enum if valid
+    let data_enum = match get_data_enum(&input) {
+        Ok(data_enum) => data_enum,
+        Err(err) => return err,
+    };
+
+    let enum_ident = &input.ident;
+    let visitor_ident = format_ident!("{}Visitor", enum_ident);
+
+    // Build match arms for each variant
+    let match_arms: Vec<TokenStream2> = data_enum
+        .variants
+        .iter()
+        .enumerate()
+        .map(|(index, variant)| {
+            let ordinal = index as u8;
+            build_deserialize_match_arm(ordinal, enum_ident, &variant.ident, &variant.fields)
+        })
+        .collect();
+
+    // Build ordinal variants string for error messages
+    let ordinal_strs: Vec<String> = (0..data_enum.variants.len())
+        .map(|i| i.to_string())
+        .collect();
+
+    // Implement `Deserialize` for the given enum
+    let expanded = quote! {
+        impl<'de> serde::Deserialize<'de> for #enum_ident {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where D: serde::Deserializer<'de> {
+                use serde::de::{Error, SeqAccess, Visitor};
+                use std::fmt;
+
+                struct #visitor_ident;
+
+                impl<'de> Visitor<'de> for #visitor_ident {
+                    type Value = #enum_ident;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                        formatter.write_str("a tuple with ordinal and fields")
+                    }
+
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where A: SeqAccess<'de> {
+                        // First element is the ordinal
+                        let ordinal: u8 = seq
+                            .next_element()?
+                            .ok_or_else(|| Error::invalid_length(0, &self))?;
+
+                        // Deserialize based on ordinal or throw error if out of bounds
+                        match ordinal {
+                            #(#match_arms)*
+                            _ => Err(Error::unknown_variant(
+                                &ordinal.to_string(),
+                                &[#(#ordinal_strs),*],
+                            )),
+                        }
+                    }
+                }
+
+                deserializer.deserialize_seq(#visitor_ident)
+            }
         }
-        // Tuple struct
-        Fields::Unnamed(fields_unnamed) => {
-            // Get field identifiers
-            let idents: Vec<syn::Ident> = (0..fields_unnamed.unnamed.len())
-                .map(|i| format_ident!("field_{}", i))
-                .collect();
-            // Define tuple pattern
-            let pattern = quote! { ( #(#idents),* ) };
-            (pattern, idents)
-        }
-        // Unit struct
-        Fields::Unit => (quote! {}, vec![]),
+    };
+
+    expanded.into()
+}
+
+/// Gets [`DataEnum`] if the input is an enum that has at most 256 variants.
+fn get_data_enum(input: &DeriveInput) -> Result<&DataEnum, TokenStream> {
+    match &input.data {
+        Data::Enum(data_enum) if data_enum.variants.len() <= u8::MAX as usize + 1 => Ok(data_enum),
+        _ => Err(syn::Error::new_spanned(
+            &input,
+            "serde-ordinal can only be derived for enums with at most 256 variants",
+        )
+        .to_compile_error()
+        .into()),
     }
 }
 
 /// Generates a single match arm that serializes a variant as a tuple containing
 /// its ordinal followed by its fields.
-///
-/// The generated code assumes `serializer` is in scope (provided by the `serialize` method).
-fn build_serialize_arm(
-    enum_ident: &syn::Ident,
-    variant_ident: &syn::Ident,
-    pattern: proc_macro2::TokenStream,
-    elements: Vec<proc_macro2::TokenStream>,
-) -> proc_macro2::TokenStream {
+fn build_serialize_match_arm(
+    ordinal: u8,
+    enum_ident: &Ident,
+    variant_ident: &Ident,
+    variant_fields: &Fields,
+) -> TokenStream2 {
+    let (pattern, field_idents) = match variant_fields {
+        // Struct: Extract field names and build `{ name1, name2 }` destructuring pattern
+        Fields::Named(fields_named) => {
+            let idents: Vec<Ident> = fields_named
+                .named
+                .iter()
+                .map(|f| f.ident.clone().expect("named field must have ident"))
+                .collect();
+            let pattern = quote! { { #(#idents),* } };
+            (pattern, idents)
+        }
+        // Tuple: Generate names and build `(_0, _1)` destructuring pattern
+        Fields::Unnamed(fields_unnamed) => {
+            let idents: Vec<Ident> = (0..fields_unnamed.unnamed.len())
+                .map(|i| format_ident!("_{}", i))
+                .collect();
+            let pattern = quote! { (#(#idents),*) };
+            (pattern, idents)
+        }
+        // Unit: No fields to destructure
+        Fields::Unit => (quote! {}, vec![]),
+    };
+
+    // Create a list of the ordinal + the variant's fields
+    let elements: Vec<TokenStream2> = std::iter::once(quote! { #ordinal })
+        .chain(field_idents.iter().map(|f| quote! { #f }))
+        .collect();
+
     let count = elements.len();
     quote! {
+        // fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        // where S: serde::ser::Serializer {
+        //     use serde::ser::{Serializer, SerializeTuple};
+        //
+        //     match self {...
+
         // Match arm for enum variant
         #enum_ident::#variant_ident #pattern => {
-            // Create a tuple serializer with capacity for ordinal + fields.
-            // The parameter `serializer` is in scope due to function definition.
-            let mut tup = serde::ser::Serializer::serialize_tuple(serializer, #count)?;
+            let mut tup = Serializer::serialize_tuple(serializer, #count)?;
             // Serialize each element (ordinal + fields)
-            #(
-                serde::ser::SerializeTuple::serialize_element(&mut tup, &#elements)?;
-            )*
-            serde::ser::SerializeTuple::end(tup)
+            #(SerializeTuple::serialize_element(&mut tup, &#elements)?;)*
+            SerializeTuple::end(tup)
         }
+
+        //     }
+        // }
+    }
+}
+
+/// Generates a single match arm that deserializes a variant from a sequence.
+fn build_deserialize_match_arm(
+    ordinal: u8,
+    enum_ident: &Ident,
+    variant_ident: &Ident,
+    variant_fields: &Fields,
+) -> TokenStream2 {
+    let field_count = match variant_fields {
+        Fields::Named(f) => f.named.len(),
+        Fields::Unnamed(f) => f.unnamed.len(),
+        Fields::Unit => 0,
+    };
+
+    // Deserialize all fields
+    let field_deserializations: Vec<TokenStream2> = (0..field_count)
+        .map(|i| {
+            let field_index = i + 1;
+            quote! {
+                // use serde::de::{Error, SeqAccess};
+                //
+                // fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                // where A: SeqAccess<'de> {
+                //     let ordinal: u8;
+                //     match ordinal {...,
+                //         #ordinal => Ok(#enum_ident::#variant_ident(...,
+
+                seq
+                    .next_element()?
+                    .ok_or_else(|| Error::invalid_length(#field_index, &self))?
+
+                //         )),
+                //         _ => Err(Error::unknown_variant(...)),
+                //     }
+                // }
+            }
+        })
+        .collect();
+
+    // Construct variant
+    let variant_construction = match variant_fields {
+        Fields::Named(fields_named) => {
+            let field_names: Vec<_> = fields_named.named.iter().map(|f| &f.ident).collect();
+            quote! {
+                #enum_ident::#variant_ident { #(#field_names: #field_deserializations),* }
+            }
+        }
+        Fields::Unnamed(_) => {
+            quote! {
+                #enum_ident::#variant_ident(#(#field_deserializations),*)
+            }
+        }
+        Fields::Unit => {
+            quote! {
+                #enum_ident::#variant_ident
+            }
+        }
+    };
+
+    quote! {
+        #ordinal => Ok(#variant_construction),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde::{Serialize, Serializer};
-    use serialize_ordinal_derive::SerializeOrdinal;
+    use serde::{Deserialize, Serialize};
+    use serde_ordinal_derive::{DeserializeOrdinal, SerializeOrdinal};
 
-    #[derive(Clone)]
-    struct Lobby {
-        players: Vec<u64>,
+    // ── Structs ──────────────────────────────────────────────────────────────
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Inner {
+        values: Vec<u64>,
     }
 
-    impl Serialize for Lobby {
-        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-            self.players.serialize(s)
-        }
+    #[derive(Debug, PartialEq, SerializeOrdinal, DeserializeOrdinal)]
+    enum Item {
+        First { a: u64 },
+        Second { b: u64 },
+        Third { c: u64, inner: Inner },
+        Fourth { items: Vec<(u64, Inner)> },
+        Fifth { text: String },
+        Sixth(u64, String),
+        Seventh,
     }
 
-    #[derive(SerializeOrdinal)]
-    enum ServerMessage {
-        Init { user_id: u64 },
-        LobbyCreated { id: u64 },
-        GameUpdate { id: u64, lobby: Lobby },
-        LobbyUpdate { lobbies: Vec<(u64, Lobby)> },
-        Error { message: String },
-        Ping(u64, String),
-        Pong,
-    }
+    // ── Serialization ────────────────────────────────────────────────────────
 
     #[test]
-    fn struct_variant_first_discriminant() {
-        let msg = ServerMessage::Init { user_id: 42 };
+    fn serialize_first_variant() {
+        let msg = Item::First { a: 42 };
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"[0,42]"#);
     }
 
     #[test]
-    fn struct_variant_second_discriminant() {
-        let msg = ServerMessage::LobbyCreated { id: 7 };
+    fn serialize_second_variant() {
+        let msg = Item::Second { b: 7 };
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"[1,7]"#);
     }
 
     #[test]
-    fn struct_variant_multiple_fields_preserves_order() {
-        let msg = ServerMessage::GameUpdate {
-            id: 3,
-            lobby: Lobby {
-                players: vec![1, 2, 3],
+    fn serialize_multiple_fields_preserves_order() {
+        let msg = Item::Third {
+            c: 3,
+            inner: Inner {
+                values: vec![1, 2, 3],
             },
         };
         let json = serde_json::to_string(&msg).unwrap();
@@ -225,11 +382,11 @@ mod tests {
     }
 
     #[test]
-    fn struct_variant_with_vec_of_tuples() {
-        let msg = ServerMessage::LobbyUpdate {
-            lobbies: vec![
-                (1, Lobby { players: vec![10] }),
-                (2, Lobby { players: vec![] }),
+    fn serialize_with_vec_of_tuples() {
+        let msg = Item::Fourth {
+            items: vec![
+                (1, Inner { values: vec![10] }),
+                (2, Inner { values: vec![] }),
             ],
         };
         let json = serde_json::to_string(&msg).unwrap();
@@ -237,54 +394,145 @@ mod tests {
     }
 
     #[test]
-    fn struct_variant_string_field() {
-        let msg = ServerMessage::Error {
-            message: "oops".to_string(),
+    fn serialize_with_string() {
+        let msg = Item::Fifth {
+            text: "oops".to_string(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"[4,"oops"]"#);
     }
 
     #[test]
-    fn tuple_variant_multiple_fields() {
-        let msg = ServerMessage::Ping(99, "hello".to_string());
+    fn serialize_tuple_variant_multiple_fields() {
+        let msg = Item::Sixth(99, "hello".to_string());
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"[5,99,"hello"]"#);
     }
 
     #[test]
-    fn unit_variant() {
-        let msg = ServerMessage::Pong;
+    fn serialize_unit_variant() {
+        let msg = Item::Seventh;
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"[6]"#);
     }
 
-    // Separate small enum to test discriminant numbering independent of the big enum above
-    #[derive(SerializeOrdinal)]
-    enum Mixed {
-        A,
-        B(u8),
-        C { x: u8, y: u8 },
+    // ── Deserialization ──────────────────────────────────────────────────────
+
+    #[test]
+    fn deserialize_unit_variant() {
+        let json = r#"[6]"#;
+        let msg: Item = serde_json::from_str(json).unwrap();
+        assert_eq!(msg, Item::Seventh);
     }
 
     #[test]
-    fn mixed_kinds_in_one_enum() {
-        assert_eq!(serde_json::to_string(&Mixed::A).unwrap(), r#"[0]"#);
-        assert_eq!(serde_json::to_string(&Mixed::B(5)).unwrap(), r#"[1,5]"#);
+    fn deserialize_struct_variant() {
+        let json = r#"[0,42]"#;
+        let msg: Item = serde_json::from_str(json).unwrap();
+        assert_eq!(msg, Item::First { a: 42 });
+    }
+
+    #[test]
+    fn deserialize_struct_variant_with_array() {
+        let json = r#"[2,0,[1,2,3]]"#;
+        let msg: Item = serde_json::from_str(json).unwrap();
         assert_eq!(
-            serde_json::to_string(&Mixed::C { x: 1, y: 2 }).unwrap(),
-            r#"[2,1,2]"#
+            msg,
+            Item::Third {
+                c: 0,
+                inner: Inner {
+                    values: vec![1, 2, 3],
+                }
+            }
         );
     }
 
-    #[derive(SerializeOrdinal)]
-    enum Empty {}
+    #[test]
+    fn deserialize_tuple_variant() {
+        let json = r#"[5,99,"hello"]"#;
+        let msg: Item = serde_json::from_str(json).unwrap();
+        assert_eq!(msg, Item::Sixth(99, "hello".to_string()));
+    }
+
+    // ── Deserialization error ────────────────────────────────────────────────
 
     #[test]
-    fn empty_enum_compiles() {
-        // No values of `Empty` can exist, so this just asserts the `derive`
-        // compiles cleanly for a zero-variant enum.
-        fn _assert_serialize<T: serde::Serialize>() {}
-        _assert_serialize::<Empty>();
+    fn deserialize_unknown_ordinal_errors() {
+        let json = r#"[42]"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+        let err_msg = result.unwrap_err().to_string();
+        assert!(err_msg.contains("unknown variant"));
     }
+
+    #[test]
+    fn deserialize_missing_ordinal_errors() {
+        let json = r#"[]"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn deserialize_missing_field_errors() {
+        let json = r#"[0]"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn deserialize_too_many_fields_errors() {
+        let json = r#"[0,0,0]"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn deserialize_ordinal_wrong_type_errors() {
+        let json = r#"["0",0]"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn deserialize_not_a_sequence_errors() {
+        let json = r#"{"a":1}"#;
+        let result: Result<Item, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    // ── Reverse (de)serialization ────────────────────────────────────────────
+
+    #[test]
+    fn reverse_deserialization() {
+        let json = r#"[2,0,[1,2,3]]"#;
+        let msg: Item = serde_json::from_str(json).unwrap();
+        let ser = serde_json::to_string(&msg).unwrap();
+        assert_eq!(json, ser);
+    }
+
+    #[test]
+    fn reverse_serialization() {
+        let msg = Item::Fourth {
+            items: vec![
+                (1, Inner { values: vec![10] }),
+                (2, Inner { values: vec![] }),
+            ],
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let de: Item = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, de);
+    }
+
+    // ── Zero-variant enum ────────────────────────────────────────────────────
+
+    #[derive(SerializeOrdinal, DeserializeOrdinal)]
+    enum Empty {}
+
+    const _: () = {
+        fn assert_serialize<T: Serialize>() {}
+        fn assert_deserialize<'de, T: Deserialize<'de>>() {}
+
+        let _ = assert_serialize::<Empty>;
+        let _ = assert_deserialize::<Empty>;
+    };
 }
