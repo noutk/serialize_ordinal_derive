@@ -1,6 +1,6 @@
 [package]
 name = "serde-ordinal-derive"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Nout Koelewijn"]
 description = "Procedural macros for serializing and deserializing enum variants by their ordinal."
 license = "MIT"
